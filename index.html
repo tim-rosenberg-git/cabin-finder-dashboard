@@ -651,6 +651,7 @@
   tbody tr.land { background: hsl(38 92% 50% / 0.04); }
   td.num { font-family: 'Geist Mono', monospace; white-space: nowrap; }
   td.address { min-width: 220px; }
+  td.lot-cell { cursor: help; text-decoration: underline dotted hsl(var(--muted-foreground)); text-underline-offset: 2px; }
   .addr-line1 { font-weight: 500; color: hsl(var(--link)); }
   .addr-line2 { font-size: 0.78rem; color: hsl(var(--muted-foreground)); margin-top: 2px; }
 
@@ -1397,6 +1398,7 @@
               <th>Price</th>
               <th>Bd/Ba</th>
               <th>Sqft</th>
+              <th>Lot</th>
               <th>Built</th>
               <th>Nightly</th>
               <th>Net Yield</th>
@@ -2955,6 +2957,7 @@ function renderTable() {
     <th>Price</th>
     <th>Bd/Ba</th>
     <th>Sqft</th>
+    <th>Lot</th>
     <th>Built</th>
     <th>Nightly</th>
     <th>Net Yield</th>
@@ -2970,6 +2973,10 @@ function renderTable() {
       ? '<span class="score-pill s-low">N/A</span>'
       : `<span class="score-pill s-${l.scoreClass}">${l.score} / 10</span>`;
     const newBadge = l.isNew ? ' <span class="badge badge-new" style="margin-left:6px;">New</span>' : '';
+    const ppa = pricePerAcre(l);
+    const lotCell = l.lotSize
+      ? `<td class="num lot-cell" title="${ppa ? '$' + ppa.toLocaleString() + ' / acre' : 'Price per acre unavailable'}">${l.lotSize}</td>`
+      : `<td class="num">—</td>`;
     return `
       <tr onclick="openDetail(${l.id})">
         <td><span class="rank ${i < 3 ? 'top' : ''}">${i+1}</span></td>
@@ -2981,6 +2988,7 @@ function renderTable() {
         <td class="num">${l.priceLabel}</td>
         <td class="num">${l.bd + ' / ' + l.ba}</td>
         <td class="num">${typeof l.sqft === 'string' ? l.sqft : l.sqft.toLocaleString()}</td>
+        ${lotCell}
         <td class="num">${l.built || '—'}</td>
         <td class="num">$${l.nightlyLow}–${l.nightlyHigh}</td>
         <td class="num">${yieldHtml}</td>
@@ -3184,6 +3192,7 @@ function renderDetail(id) {
         <div class="detail-stat"><div class="detail-stat-label">Sqft</div><div class="detail-stat-value">${typeof l.sqft === 'string' ? l.sqft : l.sqft.toLocaleString() + ' sf'}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Year Built</div><div class="detail-stat-value">${l.built || '—'}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Lot Size</div><div class="detail-stat-value">${l.lotSize || '—'}</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">$ / Acre</div><div class="detail-stat-value">${(() => { const p = pricePerAcre(l); return p ? '$' + p.toLocaleString() : '—'; })()}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Days on Market</div><div class="detail-stat-value">${typeof l.dom === 'number' ? l.dom + ' days' : '—'}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Nightly Rate</div><div class="detail-stat-value ${l.netYield >= 7 ? 'pos' : ''}">$${l.nightlyLow}–${l.nightlyHigh}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Net Yield</div><div class="detail-stat-value ${l.netYield >= 7 ? 'pos' : l.netYield < 5 ? 'neg' : ''}">${l.netYield.toFixed(1)}%</div></div>
@@ -3318,19 +3327,41 @@ function sortValue(l, key) {
     case 'price':    return l.price || 0;
     case 'distance': return l.driveMi || 9999;
     case 'tourism':  return TOURISM_RANK[l.tourism] || 0;
-    case 'lot':      return l.acres || parseLotSize(l.sqft) || 0;
+    case 'lot':      return l.acres || lotSizeAcres(l) || 0;
     case 'dom':      return typeof l.dom === 'number' ? l.dom : -1;
     default:         return 0;
   }
 }
 
-// Parse lot size from things like "2.4 ac" or "4.0 ac"; for homes without acres, return 0
-function parseLotSize(sqft) {
-  if (typeof sqft === 'string') {
-    const m = sqft.match(/([\d.]+)\s*ac/i);
-    if (m) return parseFloat(m[1]);
-  }
+// Return lot size in acres for any listing (number). Handles:
+//   land:   l.acres directly
+//   homes:  l.lotSize strings like "0.9 ac", "12.12 ac", "10,019 sqft (0.23 ac)"
+function lotSizeAcres(l) {
+  if (typeof l.acres === 'number' && l.acres > 0) return l.acres;
+  const s = l.lotSize;
+  if (typeof s !== 'string') return 0;
+  // Prefer the parenthesized acres value if present (e.g. "10,019 sqft (0.23 ac)")
+  const acIn = s.match(/\(([\d.,]+)\s*ac/i);
+  if (acIn) return parseFloat(acIn[1].replace(/,/g, ''));
+  const ac = s.match(/([\d.,]+)\s*ac/i);
+  if (ac) return parseFloat(ac[1].replace(/,/g, ''));
+  const sqft = s.match(/([\d.,]+)\s*sq\s*ft/i);
+  if (sqft) return parseFloat(sqft[1].replace(/,/g, '')) / 43560;
   return 0;
+}
+
+// Price per acre for any listing; returns null if lot size unknown
+function pricePerAcre(l) {
+  const ac = lotSizeAcres(l);
+  if (!ac || !l.price) return null;
+  return Math.round(l.price / ac);
+}
+
+// Legacy helper kept for any old callers — same idea as lotSizeAcres but takes a string only
+function parseLotSize(s) {
+  if (typeof s !== 'string') return 0;
+  const m = s.match(/([\d.,]+)\s*ac/i);
+  return m ? parseFloat(m[1].replace(/,/g, '')) : 0;
 }
 
 // Returns the filtered + sorted list for the active category
